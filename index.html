@@ -1,0 +1,403 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Caos Bonito</title>
+    <link href="https://fonts.googleapis.com/css2?family=Montserrat:wght@300;400;600&family=Playfair+Display:ital,wght@0,400;1,400&display=swap" rel="stylesheet">
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            background-color: #020010;
+            background-image: radial-gradient(circle at 50% 50%, #0a0020 0%, #000005 100%);
+            overflow: hidden;
+            height: 100vh;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-family: 'Montserrat', sans-serif;
+        }
+
+        /* Quitamos el blur para nitidez */
+        canvas { 
+            display: block; 
+            /* Sutil brillo sin desenfocar los pixeles */
+            filter: contrast(1.1) brightness(1.2) drop-shadow(0 0 10px rgba(180, 80, 255, 0.2));
+        }
+
+        #ui-layer {
+            position: fixed;
+            inset: 0;
+            z-index: 10;
+            pointer-events: none;
+            display: flex;
+            flex-direction: column;
+            justify-content: space-between;
+            padding: 2rem;
+        }
+
+        /* Header superior con el título */
+        #header-content {
+            text-align: center;
+            opacity: 0;
+            transform: translateY(-20px);
+            transition: opacity 2s ease, transform 2s ease;
+        }
+        #header-content.show { opacity: 1; transform: translateY(0); }
+
+        h1 {
+            font-family: 'Playfair Display', serif;
+            font-size: clamp(2rem, 5vw, 3.5rem);
+            color: #c47dff;
+            text-shadow: 0 0 20px rgba(180, 100, 255, 0.5);
+            font-weight: 400;
+            margin-bottom: 0.2rem;
+        }
+        
+        .subtitle {
+            font-size: 0.75rem;
+            color: rgba(200, 180, 255, 0.6);
+            letter-spacing: 3px;
+            text-transform: uppercase;
+        }
+
+        /* Ecuación en la esquina inferior */
+        #math-container {
+            align-self: flex-start;
+            color: rgba(255, 255, 255, 0.4);
+            font-size: 0.8rem;
+            line-height: 1.4;
+            font-family: 'Times New Roman', serif;
+            font-style: italic;
+            margin-top: auto; /* Empuja hacia abajo si es necesario */
+        }
+        .math-row { display: block; margin-bottom: 4px; }
+        .math-highlight { color: #b06dff; opacity: 0.8; }
+
+        #stats {
+            position: absolute;
+            bottom: 2rem;
+            right: 2rem;
+            text-align: right;
+            opacity: 0.6;
+        }
+        .stat-value {
+            font-size: 0.9rem;
+            color: #b06dff;
+            letter-spacing: 1px;
+            font-family: 'Montserrat', sans-serif;
+        }
+
+        /* Loader */
+        #loading {
+            position: fixed;
+            inset: 0;
+            background: #000;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            z-index: 100;
+            transition: opacity 1s ease;
+        }
+        #loading.done { opacity: 0; pointer-events: none; }
+        .heart-beat {
+            width: 10px; height: 10px; background: #b06dff;
+            border-radius: 50%;
+            animation: beat 1s infinite;
+            box-shadow: 0 0 20px #b06dff;
+        }
+        @keyframes beat { 0%,100%{transform:scale(1);} 50%{transform:scale(1.5);} }
+    </style>
+</head>
+<body>
+
+<div id="loading"><div class="heart-beat"></div></div>
+<canvas id="c"></canvas>
+
+<div id="ui-layer">
+    <div id="header-content">
+        <h1>Feliz San Valentín</h1>
+        <p class="subtitle">incluso en el caos, siempre hay patrones que valen la pena</p>
+    </div>
+
+    <div id="math-container">
+        <span class="math-row">a(n) = a(a(n-1)) + a(n-a(n-1))</span>
+        <span class="math-row">Q(n) = Q(n-Q(n-1)) + Q(n-Q(n-2))</span>
+        <span class="math-row math-highlight">♥(n) = a(n) - Q(n)</span>
+    </div>
+
+    <div id="stats"><div class="stat-value" id="counter"></div></div>
+</div>
+
+<script>
+const canvas = document.getElementById('c');
+// Usamos alpha: false para performance, pero dibujaremos encima
+const ctx = canvas.getContext('2d', { alpha: false });
+const headerEl = document.getElementById('header-content');
+const counterEl = document.getElementById('counter');
+const loadingEl = document.getElementById('loading');
+
+// Manejo de DPI (Pantallas Retina/Alta resolución)
+const dpr = window.devicePixelRatio || 1;
+let width, height;
+
+function resize() {
+    // Obtenemos tamaño CSS
+    const cssWidth = Math.min(1200, Math.floor(Math.min(window.innerWidth, window.innerHeight) * 0.95));
+    const cssHeight = cssWidth;
+
+    // Configuramos tamaño real del canvas (físico)
+    canvas.width = cssWidth * dpr;
+    canvas.height = cssHeight * dpr;
+
+    // Configuramos tamaño de visualización (CSS)
+    canvas.style.width = cssWidth + 'px';
+    canvas.style.height = cssHeight + 'px';
+
+    width = canvas.width;
+    height = canvas.height;
+    
+    // Normalizamos el sistema de coordenadas
+    // No usamos ctx.scale() globalmente porque manipulamos pixels con putImageData
+    // Haremos el escalado manualmente en el render
+}
+resize();
+
+// === CÁLCULOS MATEMÁTICOS ===
+const MAX = 500000;
+const a = new Int32Array(MAX);
+const Q = new Int32Array(MAX);
+const diffs = new Float64Array(MAX);
+
+a[1] = 1; a[2] = 1;
+Q[1] = 1; Q[2] = 1;
+
+let diffMin = 0, diffMax = 0;
+
+for (let i = 3; i < MAX; i++) {
+    // Secuencia de Conway
+    a[i] = a[a[i - 1]] + a[i - a[i - 1]];
+    // Secuencia Q de Hofstadter
+    Q[i] = Q[i - Q[i - 1]] + Q[i - Q[i - 2]];
+    
+    // El "latido" es la diferencia
+    diffs[i] = a[i] - Q[i];
+    
+    if (diffs[i] < diffMin) diffMin = diffs[i];
+    if (diffs[i] > diffMax) diffMax = diffs[i];
+}
+
+setTimeout(() => loadingEl.classList.add('done'), 600);
+
+// === CONFIGURACIÓN VISUAL ===
+const DATA_N_MAX = MAX;
+const DATA_V_RANGE = diffMax - diffMin;
+
+// Ajustes de encuadre
+const OY_FRAC = 0.55; 
+const VERTICAL_SQUASH =1.3; 
+const OX_FRAC = 0.05;
+
+const ANIM_DURATION = 14000;
+const START_SCALE = 0.02; // Empezamos un poquito más zoom in
+const END_SCALE = 1.0; 
+
+let startTime = null;
+let msgShown = false;
+
+function easeOutQuart(t) { return 1 - Math.pow(1 - t, 4); }
+function formatNum(v) {
+    if (v >= 1e6) return (v / 1e6).toFixed(1) + 'M';
+    if (v >= 1e3) return (v / 1e3).toFixed(0) + 'k';
+    return v;
+}
+
+function renderFrame(viewScale) {
+    // Usamos el tamaño físico real para nitidez
+    const res = width; // ancho real en pixeles
+    
+    // Limpiamos (negro puro de fondo)
+    ctx.fillStyle = '#020010';
+    ctx.fillRect(0,0, res, res);
+
+    const heat = new Float32Array(res * res);
+
+    const totalW = DATA_N_MAX * viewScale;
+    const totalH = (DATA_V_RANGE * viewScale) * VERTICAL_SQUASH;
+
+    const nMin = -OX_FRAC * totalW;
+    const vMax = (1 - OY_FRAC) * totalH; 
+    const vMin = vMax - totalH;
+
+    const scaleX = res / totalW;
+    const scaleY = res / totalH;
+
+    const iStart = Math.max(3, Math.floor(Math.max(0, nMin)));
+    const iEnd = Math.min(MAX, Math.ceil(nMin + totalW));
+
+    // --- 1. DIBUJADO DE DATOS (PIXELS) ---
+    // Aumentamos el jitter un poco para ocultar bien las líneas
+    const JITTER = 0.0; 
+
+    for (let i = iStart; i < iEnd; i++) {
+        const d = diffs[i];
+        if (d < vMin || d > vMax) continue;
+
+        // Calculamos la posición base
+        let baseX = (i - nMin) * scaleX;
+        
+        // APLICAMOS LA CORRECCIÓN: Ruido aleatorio en X
+        // Esto rompe la alineación vertical perfecta
+        baseX += (Math.random() - 0.5) * JITTER;
+
+        const px = baseX | 0; // Convertimos a entero
+        const py = ((vMax - d) * scaleY) | 0;
+
+        if (px >= 0 && px < res && py >= 0 && py < res) {
+            const idx = py * res + px;
+            heat[idx] += 2.0; // Más intensidad base
+            // Anti-aliasing manual simple (cross spread)
+            if (px+1<res) heat[idx+1] += 0.8;
+            if (py+1<res) heat[idx+res] += 0.8;
+            if (px>0) heat[idx-1] += 0.8;
+            if (py>0) heat[idx-res] += 0.8;
+        }
+    }
+
+    // Convertir heat map a imagen
+    const imageData = ctx.createImageData(res, res);
+    const data = imageData.data;
+    
+    // Normalización dinámica para brillo constante
+    let maxVal = 1;
+    for(let k=0; k<heat.length; k+=500) if(heat[k]>maxVal) maxVal=heat[k];
+    const logMax = Math.log(1 + maxVal);
+
+    for (let i = 0; i < res * res; i++) {
+        const v = heat[i];
+        const idx = i << 2;
+        
+        if (v < 0.1) {
+            // Fondo oscuro
+            data[idx] = 2; data[idx+1] = 0; data[idx+2] = 16; data[idx+3] = 255; 
+            continue;
+        }
+
+        const t = Math.log(1 + v) / logMax;
+        let r, g, b;
+
+        // Paleta Púrpura profundo -> Magenta -> Rosa dorado
+        if (t < 0.3) {
+            const s = t/0.3;
+            r = (60 * s)|0; g = (10*s)|0; b = (120*s)|0; 
+        } else if (t < 0.7) {
+            const s = (t - 0.3) / 0.4;
+            r = (60 + 140*s)|0; g = (10 + 30*s)|0; b = (120 + 60*s)|0;
+        } else {
+            const s = (t - 0.7) / 0.3;
+            r = (200 + 55*s)|0; 
+            g = (40 + 120*s)|0;  
+            b = (180 - 40*s)|0; 
+        }
+        data[idx] = r; data[idx+1] = g; data[idx+2] = b; data[idx+3] = 255;
+    }
+    
+    ctx.putImageData(imageData, 0, 0);
+
+    // --- 2. DIBUJADO DE EJES (VECTORIAL ENCIMA) ---
+    ctx.lineWidth = 1 * dpr;
+    ctx.font = (10 * dpr) + 'px "Montserrat", sans-serif';
+    ctx.fillStyle = 'rgba(180, 130, 255, 0.6)';
+    ctx.strokeStyle = 'rgba(180, 130, 255, 0.2)';
+    
+    // EJE Y (Vertical) - CÁLCULO DINÁMICO
+    const valTop = vMax;
+    const valBottom = vMin;
+    const range = valTop - valBottom;
+
+    let rawStep = range / 8; 
+    let magnitude = Math.pow(10, Math.floor(Math.log10(rawStep))); 
+    let yStep;
+    
+    if (rawStep / magnitude < 2) {
+        yStep = magnitude;     
+    } else if (rawStep / magnitude < 5) {
+        yStep = magnitude * 2; 
+    } else {
+        yStep = magnitude * 5; 
+    }
+    
+    if (yStep < 10) yStep = 10;
+
+    const startY = Math.floor(valBottom / yStep) * yStep;
+    
+    ctx.beginPath();
+    ctx.textAlign = 'right';
+    for(let val = startY; val <= valTop; val += yStep) {
+        const py = (vMax - val) * scaleY;
+        
+        if (py < 20*dpr || py > res - 20*dpr) continue; 
+
+        // Línea horizontal tenue
+        ctx.moveTo(0, py);
+        ctx.lineTo(res, py);
+        
+        // Texto
+        ctx.fillText(val, res - (10 * dpr), py - (4 * dpr));
+    }
+    ctx.stroke();
+
+    // EJE X (Horizontal) - Números dinámicos
+    let rawXStep = totalW / 6;
+    let xMag = Math.pow(10, Math.floor(Math.log10(rawXStep)));
+    let xStep;
+    if (rawXStep / xMag < 2) xStep = xMag;
+    else if (rawXStep / xMag < 5) xStep = xMag * 2;
+    else xStep = xMag * 5;
+    if (xStep < 100000) xStep = 100000;
+    
+    const startX = Math.floor(nMin/xStep)*xStep;
+    
+    ctx.beginPath();
+    ctx.textAlign = 'center';
+    for (let v = startX; v < nMin + totalW; v += xStep) {
+        if (v <= 0) continue;
+        const sx = ((v - nMin) * scaleX);
+        if (sx < 30*dpr || sx > res - 30*dpr) continue;
+        
+        // Marca pequeña
+        ctx.moveTo(sx, res - (10*dpr));
+        ctx.lineTo(sx, res);
+
+        // Texto
+        ctx.fillText(formatNum(v), sx, res - (15*dpr));
+    }
+    ctx.stroke();
+}
+
+function animate(timestamp) {
+    if (!startTime) startTime = timestamp;
+    const elapsed = timestamp - startTime;
+    const rawT = Math.min(1, elapsed / ANIM_DURATION);
+    const t = easeOutQuart(rawT);
+
+    const viewScale = START_SCALE + (END_SCALE - START_SCALE) * t;
+
+    renderFrame(viewScale);
+
+    const currentN = Math.floor(viewScale * MAX);
+    if(counterEl) counterEl.textContent = "n = " + currentN.toLocaleString();
+
+    if (!msgShown && rawT > 0.3) {
+        headerEl.classList.add('show');
+        msgShown = true;
+    }
+
+    if (rawT < 1) requestAnimationFrame(animate);
+}
+
+window.addEventListener('resize', resize);
+requestAnimationFrame(animate);
+</script>
+</body>
+</html>
